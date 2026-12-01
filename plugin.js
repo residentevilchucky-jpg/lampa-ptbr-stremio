@@ -2,214 +2,259 @@
 (function () {
     'use strict';
 
-    if (typeof Lampa === 'undefined' || !Lampa.SettingsApi) {
-        return;
-    }
+    var ID = 'stremio_ptbr';
+    var KEY_URL = 'stremio_ptbr_url';
+    var KEY_LIST = 'stremio_ptbr_list';
 
-    var COMPONENT = 'stremio_ptbr';
-    var STORAGE_KEY = 'stremio_ptbr_addons';
-
-    function aviso(texto) {
-        if (Lampa.Noty && Lampa.Noty.show) {
-            Lampa.Noty.show(texto);
-        } else {
-            console.log('[Stremio PT-BR] ' + texto);
+    function aviso(msg) {
+        if (window.Lampa && Lampa.Noty) {
+            Lampa.Noty.show(msg);
         }
     }
 
-    function carregar() {
-        try {
-            var dados = Lampa.Storage.get(STORAGE_KEY);
-            return Array.isArray(dados) ? dados : [];
-        } catch (e) {
-            return [];
+    function lista() {
+        var dados = Lampa.Storage.get(KEY_LIST, '[]');
+
+        if (typeof dados === 'string') {
+            try {
+                dados = JSON.parse(dados);
+            } catch (e) {
+                dados = [];
+            }
         }
+
+        return Object.prototype.toString.call(dados) === '[object Array]'
+            ? dados : [];
     }
 
-    function salvar(lista) {
-        Lampa.Storage.set(STORAGE_KEY, lista);
+    function salvar(dados) {
+        Lampa.Storage.set(KEY_LIST, JSON.stringify(dados));
     }
 
-    function adicionar(url) {
-        url = String(url || '').trim();
-
-        if (!/^https:\/\/.+\/manifest\.json(?:[?#].*)?$/i.test(url)) {
-            aviso('Informe uma URL HTTPS válida terminada em manifest.json.');
+    function verificarManifesto(url, callback) {
+        if (!url || url.indexOf('https://') !== 0 ||
+            !/\/manifest\.json(?:\?.*)?$/i.test(url)) {
+            aviso('Digite um endereço HTTPS terminado em manifest.json');
             return;
         }
 
-        var lista = carregar();
+        var rede = new Lampa.Reguest();
+        rede.timeout(15000);
 
-        for (var i = 0; i < lista.length; i++) {
-            if (lista[i].url === url) {
-                aviso('Este addon já está cadastrado.');
-                return;
-            }
-        }
+        rede.silent(
+            url,
+            function (resposta) {
+                var dados;
 
-        lista.push({
-            url: url,
-            nome: 'Addon não verificado',
-            versao: '?'
-        });
-
-        salvar(lista);
-        aviso('Addon cadastrado com sucesso.');
-    }
-
-    function removerTodos() {
-        salvar([]);
-        aviso('Lista de addons apagada.');
-    }
-
-    function verificar(url, callback) {
-        var xhr = new XMLHttpRequest();
-
-        xhr.open('GET', url, true);
-        xhr.timeout = 15000;
-
-        xhr.onload = function () {
-            if (xhr.status < 200 || xhr.status >= 300) {
-                callback('Erro HTTP ' + xhr.status);
-                return;
-            }
-
-            try {
-                var manifesto = JSON.parse(xhr.responseText);
-
-                if (!manifesto.id || !manifesto.name) {
-                    callback('Manifesto inválido');
+                try {
+                    dados = typeof resposta === 'string'
+                        ? JSON.parse(resposta) : resposta;
+                } catch (e) {
+                    aviso('O endereço não retornou um JSON válido.');
                     return;
                 }
 
-                callback(null, {
-                    nome: manifesto.name,
-                    versao: manifesto.version || '?',
-                    recursos: manifesto.resources || []
+                if (!dados || typeof dados !== 'object' ||
+                    (!dados.id && !dados.name)) {
+                    aviso('Manifesto inválido: faltam os dados de identificação.');
+                    return;
+                }
+
+                callback({
+                    id: String(dados.id || ''),
+                    name: String(dados.name || dados.id || 'Addon'),
+                    version: String(dados.version || 'Não informada'),
+                    url: url
                 });
-            } catch (e) {
-                callback('Não foi possível interpretar o JSON.');
+            },
+            function () {
+                aviso('Não foi possível acessar o manifesto. Verifique a conexão e o suporte CORS do servidor.');
+            },
+            false,
+            {
+                dataType: 'text'
             }
-        };
-
-        xhr.onerror = function () {
-            callback('Falha de rede ou bloqueio CORS.');
-        };
-
-        xhr.ontimeout = function () {
-            callback('Tempo de consulta esgotado.');
-        };
-
-        xhr.send();
+        );
     }
 
-    function verificarTodos() {
-        var lista = carregar();
+    function adicionar() {
+        var url = Lampa.Storage.get(KEY_URL, '');
 
-        if (!lista.length) {
-            aviso('Cadastre um addon primeiro.');
-            return;
-        }
+        verificarManifesto(url, function (addon) {
+            var dados = lista();
+            var existe = false;
+            var i;
 
-        var pendentes = lista.length;
-        var validos = 0;
-
-        lista.forEach(function (addon, indice) {
-            verificar(addon.url, function (erro, dados) {
-                if (!erro && dados) {
-                    lista[indice].nome = dados.nome;
-                    lista[indice].versao = dados.versao;
-                    lista[indice].recursos = dados.recursos;
-                    validos++;
-                } else {
-                    lista[indice].erro = erro;
+            for (i = 0; i < dados.length; i++) {
+                if (dados[i].url === addon.url) {
+                    dados[i] = addon;
+                    existe = true;
+                    break;
                 }
+            }
 
-                pendentes--;
+            if (!existe) dados.push(addon);
 
-                if (pendentes === 0) {
-                    salvar(lista);
-                    aviso(validos + ' de ' + lista.length +
-                        ' addons verificados.');
-                }
-            });
+            salvar(dados);
+            aviso('Manifesto verificado e cadastrado: ' + addon.name);
         });
     }
 
-    Lampa.SettingsApi.addComponent({
-        component: COMPONENT,
-        name: 'Stremio PT-BR'
-    });
+    function verificarTodos() {
+        var dados = lista();
 
-    Lampa.SettingsApi.addParam({
-        component: COMPONENT,
-        param: {
-            name: 'stremio_ptbr_url',
-            type: 'input',
-            values: '',
-            default: ''
-        },
-        field: {
-            name: 'Endereço manifest.json',
-            description: 'Cole o endereço HTTPS do addon.'
-        },
-        onChange: function (value) {
-            Lampa.Storage.set('stremio_ptbr_url_temp', value);
+        if (!dados.length) {
+            aviso('Nenhum manifesto cadastrado.');
+            return;
         }
-    });
 
-    Lampa.SettingsApi.addParam({
-        component: COMPONENT,
-        param: {
-            name: 'stremio_ptbr_add',
-            type: 'button'
-        },
-        field: {
-            name: 'Adicionar addon'
-        },
-        onClick: function () {
-            adicionar(
-                Lampa.Storage.get('stremio_ptbr_url_temp') || ''
-            );
+        var indice = 0;
+        var validos = 0;
+
+        function proximo() {
+            if (indice >= dados.length) {
+                aviso('Verificação concluída. Manifestos válidos: ' + validos);
+                return;
+            }
+
+            var atual = dados[indice];
+            indice++;
+
+            verificarManifesto(atual.url, function (addon) {
+                validos++;
+
+                var cadastrados = lista();
+                var i;
+
+                for (i = 0; i < cadastrados.length; i++) {
+                    if (cadastrados[i].url === addon.url) {
+                        cadastrados[i] = addon;
+                    }
+                }
+
+                salvar(cadastrados);
+                proximo();
+            });
         }
-    });
 
-    Lampa.SettingsApi.addParam({
-        component: COMPONENT,
-        param: {
-            name: 'stremio_ptbr_verify',
-            type: 'button'
-        },
-        field: {
-            name: 'Verificar addons cadastrados'
-        },
-        onClick: verificarTodos
-    });
+        proximo();
+    }
 
-    Lampa.SettingsApi.addParam({
-        component: COMPONENT,
-        param: {
-            name: 'stremio_ptbr_clear',
-            type: 'button'
-        },
-        field: {
-            name: 'Apagar todos os addons'
-        },
-        onClick: removerTodos
-    });
+    function mostrarLista() {
+        var dados = lista();
+        var texto = 'Addons cadastrados: ' + dados.length;
 
-    Lampa.SettingsApi.addParam({
-        component: COMPONENT,
-        param: {
-            name: 'stremio_ptbr_info',
-            type: 'static'
-        },
-        field: {
-            name: 'Informações',
-            value: 'Gerenciador de manifestos Stremio. Consulta dados declarados pelos addons. Não importa catálogos nem reproduz streams. O servidor precisa permitir CORS.'
+        for (var i = 0; i < dados.length; i++) {
+            texto += ' | ' + dados[i].name +
+                ' — versão ' + dados[i].version;
         }
-    });
 
-    aviso('Stremio PT-BR carregado.');
+        aviso(texto);
+    }
+
+    function apagarLista() {
+        salvar([]);
+        aviso('Lista de manifestos apagada.');
+    }
+
+    function iniciar() {
+        if (!window.Lampa ||
+            !Lampa.SettingsApi ||
+            !Lampa.Storage) return;
+
+        if (Lampa.SettingsApi.getComponent &&
+            Lampa.SettingsApi.getComponent(ID)) return;
+
+        Lampa.SettingsApi.addComponent({
+            component: ID,
+            name: 'Stremio PT-BR',
+            icon: '<svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 8l6 4-6 4z" fill="currentColor"/></svg>'
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: ID,
+            param: {
+                name: KEY_URL,
+                type: 'input',
+                default: '',
+                values: '',
+                placeholder: 'https://servidor.com/manifest.json'
+            },
+            field: {
+                name: 'Endereço do manifest.json',
+                description: 'Cole o endereço HTTPS do manifesto de um addon autorizado.'
+            }
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: ID,
+            param: {
+                name: 'stremio_ptbr_add',
+                type: 'button'
+            },
+            field: {
+                name: 'Adicionar e verificar manifesto'
+            },
+            onChange: adicionar
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: ID,
+            param: {
+                name: 'stremio_ptbr_check',
+                type: 'button'
+            },
+            field: {
+                name: 'Verificar todos os cadastrados'
+            },
+            onChange: verificarTodos
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: ID,
+            param: {
+                name: 'stremio_ptbr_show',
+                type: 'button'
+            },
+            field: {
+                name: 'Mostrar lista de addons'
+            },
+            onChange: mostrarLista
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: ID,
+            param: {
+                name: 'stremio_ptbr_delete',
+                type: 'button'
+            },
+            field: {
+                name: 'Apagar lista de addons'
+            },
+            onChange: apagarLista
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: ID,
+            param: {
+                name: 'stremio_ptbr_info',
+                type: 'static',
+                default: true
+            },
+            field: {
+                name: 'Informação',
+                description: 'Este plugin verifica manifestos e guarda seus dados. Não importa catálogos nem reproduz vídeos.'
+            }
+        });
+
+        aviso('Stremio PT-BR carregado.');
+    }
+
+    if (window.appready) {
+        iniciar();
+    } else if (window.Lampa && Lampa.Listener) {
+        Lampa.Listener.follow('app', function (evento) {
+            if (evento.type === 'ready') iniciar();
+        });
+    }
 })();
-
